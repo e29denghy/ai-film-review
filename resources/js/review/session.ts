@@ -8,6 +8,7 @@ export function useSession(player: () => Player, report: (msg: string) => void, 
         events = shallowRef<Entry[]>([]),
         detail = ref<Detail>(),
         mic = ref(false),
+        micBusy = ref(false),
         seconds = ref(0);
     let current: ReviewTransport | undefined,
         runId = 0,
@@ -72,6 +73,7 @@ export function useSession(player: () => Player, report: (msg: string) => void, 
         runId = id;
         log = new Journal();
         saved = 0;
+        micBusy.value = false;
         seconds.value = 0;
         events.value = [];
         detail.value = undefined;
@@ -158,11 +160,19 @@ export function useSession(player: () => Player, report: (msg: string) => void, 
         }
     }
     async function voice(on: boolean) {
+        if (micBusy.value || state.value !== '等待评语' || !current?.voice) return;
+        const token = log;
+        micBusy.value = true;
         try {
-            await current?.voice?.(on);
-            mic.value = on && alive && !closing;
+            const enabled = await current.voice(on);
+            if (log === token) mic.value = enabled && alive && !closing;
         } catch {
-            report('麦克风不可用，未发出语音口令。');
+            if (log === token && alive && !closing) {
+                mic.value = false;
+                report('麦克风不可用，未发出语音口令。');
+            }
+        } finally {
+            if (log === token) micBusy.value = false;
         }
     }
     function manual() {
@@ -185,6 +195,7 @@ export function useSession(player: () => Player, report: (msg: string) => void, 
         events,
         detail,
         mic,
+        micBusy,
         seconds,
         run,
         progress,

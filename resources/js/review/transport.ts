@@ -5,7 +5,7 @@ export interface ReviewTransport {
     end(): Promise<void>;
     close(): Promise<void>;
     dispose(): void;
-    voice?(on: boolean): Promise<void>;
+    voice?(on: boolean): Promise<boolean>;
 }
 export type Listener = (s: Signal) => void;
 export class MockTransport implements ReviewTransport {

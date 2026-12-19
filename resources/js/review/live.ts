@@ -111,6 +111,8 @@ export class OpenAILiveTransport implements ReviewTransport {
     private ctx?: AudioContext;
     private silence?: MediaStreamTrack;
     private microphone?: MediaStream;
+    private voiceGeneration = 0;
+    private requestingVoice = false;
     private audio?: RTCRtpSender;
     private video?: RTCRtpSender;
     private track?: MediaStreamTrack;
@@ -303,37 +305,53 @@ export class OpenAILiveTransport implements ReviewTransport {
             content: closingPrompt,
         });
     }
-    async voice(on: boolean) {
-        if (!this.audio || !this.silence || !this.protocol.ackId) return;
+    private releaseMic() {
+        this.voiceGeneration++;
         this.microphone?.getTracks().forEach((t) => t.stop());
+        this.microphone = undefined;
+    }
+    async voice(on: boolean) {
+        if (!this.audio || !this.silence || !this.protocol.ackId || this.disposed || this.closing)
+            return false;
         if (!on) {
+            this.releaseMic();
             await this.audio.replaceTrack(this.silence);
             void this.remote?.play().catch(() => {});
-            return;
+            return false;
         }
-        const stream = await navigator.mediaDevices.getUserMedia({
-            audio: { echoCancellation: true },
-            video: false,
-        });
-        if (this.disposed || this.closing) {
-            stream.getTracks().forEach((t) => t.stop());
-            return;
-        }
-        this.microphone = stream;
-        this.remote?.pause();
+        if (this.requestingVoice || this.microphone) return !!this.microphone;
+        this.requestingVoice = true;
+        const generation = ++this.voiceGeneration;
         try {
+            const stream = await navigator.mediaDevices.getUserMedia({
+                audio: { echoCancellation: true },
+                video: false,
+            });
+            if (generation !== this.voiceGeneration) {
+                stream.getTracks().forEach((t) => t.stop());
+                return false;
+            }
+            this.microphone = stream;
+            this.remote?.pause();
             await this.audio.replaceTrack(stream.getAudioTracks()[0]);
+            if (generation !== this.voiceGeneration) return false;
             this.emit({ type: 'voice' });
+            return true;
         } catch (e) {
-            stream.getTracks().forEach((t) => t.stop());
+            if (generation === this.voiceGeneration) {
+                this.releaseMic();
+                void this.remote?.play().catch(() => {});
+            }
             throw e;
+        } finally {
+            this.requestingVoice = false;
         }
     }
     async close() {
         if (this.closing || this.disposed) return;
         this.closing = true;
         void this.stopVideo()?.catch(() => {});
-        this.microphone?.getTracks().forEach((t) => t.stop());
+        this.releaseMic();
         if (this.protocol.closed || !this.negotiated) return;
         let requested = false;
         await this.wait(() => {
@@ -350,7 +368,7 @@ export class OpenAILiveTransport implements ReviewTransport {
         this.closing = true;
         for (const cancel of this.waiters) cancel();
         if (!this.stoppedVideo) void this.stopVideo()?.catch(() => {});
-        this.microphone?.getTracks().forEach((t) => t.stop());
+        this.releaseMic();
         this.silence?.stop();
         this.pc?.getReceivers().forEach((r) => r.track.stop());
         if (this.remote) {

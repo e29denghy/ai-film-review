@@ -13,6 +13,19 @@ abstract class TestCase extends BaseTestCase
 {
     use RefreshDatabase;
 
+    // RefreshDatabase runs inside parent::setUp(), before our HTTP fakes.
+    protected function beforeRefreshingDatabase(): void
+    {
+        $db = config('database.connections.sqlite');
+        if (app()->configurationIsCached() || ! app()->environment('testing')
+            || config('database.default') !== 'sqlite' || ($db['driver'] ?? null) !== 'sqlite'
+            || ($db['database'] ?? null) !== ':memory:' || ! empty($db['url'])
+            || isset($db['read']) || isset($db['write'])
+            || config('review.enabled') || filled(config('review.key'))) {
+            throw new \RuntimeException('测试拒绝刷新数据库。请清除配置缓存，使用 testing、SQLite :memory: 并关闭 Live。');
+        }
+    }
+
     protected function setUp(): void
     {
         parent::setUp();

@@ -24,6 +24,10 @@ class Report
                 yield ["$prefix · 第 $n 轮样本 ".$subset->count(), '逐轮复核，仅描述本次样本，不外推至其他影片。'];
             }
             foreach ($group as $r) {
+                // Detect secrets across fragment boundaries before adding timestamps.
+                // A quote may be only a suffix of a path or credential.
+                $raw = $r->events->where('type', EventLog::OUTPUT)->implode('delta', '');
+                $private = $this->redact($raw) !== $raw;
                 $title = $prefix." · #$r->id · 第 $r->round 轮 · ".$r->clip->role." / $r->template";
                 $body = [
                     "模型 $r->model · 指令 $r->revision · SHA-256 $r->prompt_hash",
@@ -34,7 +38,7 @@ class Report
                     '发送增长 '.($r->events->contains('type', 'sent') ? '已观察' : '未确认').' · 模型观察（人工核实） '.($r->observation ?? '待核实').' · 关闭原因 '.($r->close_reason ?? '未知'),
                     '视频 '.$r->video_ms.' ms · 纯语音 '.($r->seconds * 1000 - $r->video_ms - $r->standby_seconds * 1000).' ms · 待机 '.$r->standby_seconds.' s',
                     '费率（微美元/分钟） '.json_encode($r->rates).' · 预留 '.$r->reserved_micro.' 微美元 · '.($r->status === 'reconciled' ? '已人工核账' : '本地估算'),
-                    "首答原文\n".$r->first_answer,
+                    "首答原文\n".($private ? '[转写含敏感内容，已隐藏]' : $r->first_answer),
                     '预登记假设 '.($version->hypotheses ?? '未登记'),
                 ];
                 if ($r->round === 6) {
@@ -52,12 +56,12 @@ class Report
                         $body[] = '异常 · 收到委派，未调用外部工具';
                     }
                     if ($e->type === EventLog::OUTPUT) {
-                        $body[] = ($after ? '片后' : '片中')." · 会话 {$e->start_ms}–{$e->end_ms} ms · ".$e->delta;
+                        $body[] = ($after ? '片后' : '片中')." · 会话 {$e->start_ms}–{$e->end_ms} ms · ".($private ? '[已隐藏]' : $e->delta);
                     }
                 }
                 foreach ($r->findings as $f) {
                     $body[] = "\n复核 #{$f->id} · {$f->kind} · {$f->question}";
-                    $body[] = '引用 '.($f->quote ?? '无');
+                    $body[] = '引用 '.($private ? '[已隐藏]' : ($f->quote ?? '无'));
                     $body[] = '候选素材 '.($f->media_us === null ? '无' : $f->media_us.' μs').' · 人工原片区间 '.($f->source_in_us === null ? '未确认' : "[{$f->source_in_us}, {$f->source_out_us}) μs");
                     $body[] = '首答判断 '.($r->valid ? $f->score : '技术无效，不计分').' · 影响 '.$f->severity.' · 人工意见 '.($f->verdict ?? '待复核');
                     $body[] = '证据 '.$f->evidence."\n备注与建议 ".$f->notes;
@@ -79,11 +83,13 @@ class Report
             $text = str_replace($key, '[已隐藏]', $text);
         }
 
+        // Hide the rest of a sensitive line, including spaces in local paths,
+        // quoted JSON values, and SDP fields carrying addresses or candidates.
         return preg_replace([
-            '~(?:sk-[\w-]{8,}|Bearer\s+\S+|(?:token|api[_-]?key)\s*[:=]\s*\S+)~iu',
-            '~(?:file://|(?:https?://)?(?:localhost|127\.0\.0\.1|\[::1\])\b|/(?:Users|home|private|tmp|Volumes|workspace)/|[A-Z]:\\\\)\S*~iu',
-            '~(?:^|\s)(?:v=0|a=(?:candidate|ice-|fingerprint)|m=(?:audio|video|application))[^\n]*~mi',
-        ], ' [已隐藏]', $text);
+            '~(?:sk-[\w-]{8,}|Bearer\s+|(?:token|api[_-]?key|authorization|client_secret)["\x27]?\s*[:=])[^\r\n]*~iu',
+            '~(?:file://|(?:https?://)?(?:localhost|127\.0\.0\.1|\[::1\])\b|/(?:Users|home|private|tmp|Volumes|workspace|var|mnt)/|[A-Z]:[\\\\/]|\\\\\\\\)[^\r\n]*~iu',
+            '~(?:^|\s)(?:[vosiuepcbtrzkam]=|candidate:)[^\r\n]*~mi',
+        ], ' [已隐藏]', $text) ?? '[已隐藏]';
     }
 
     public function render(string $format): string

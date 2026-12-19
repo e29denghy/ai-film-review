@@ -141,7 +141,7 @@ const session = useSession(
     (msg) => (error.value = msg),
     refresh,
 );
-const { state, detail, events, mic, seconds } = session;
+const { state, detail, events, mic, micBusy, seconds } = session;
 const locked = computed(() => busy.value || !!state.value);
 const entries = computed(() => detail.value?.run.events ?? events.value);
 const result = computed(() => detail.value?.run);
@@ -712,7 +712,7 @@ onBeforeUnmount(() => {
                         }}
                         · 播放结束，请现在按本轮要求给出评审，最后说评审完毕。</small
                     >
-                    <button @click="session.voice(!mic)">
+                    <button v-if="mode === 'live'" :disabled="micBusy" @click="session.voice(!mic)">
                         {{ mic ? '关闭麦克风' : '无答复，授权麦克风说出口令' }}
                     </button>
                     <button :disabled="!transcript(entries)" @click="session.manual">人工确认答复结束</button>
