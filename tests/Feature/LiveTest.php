@@ -117,6 +117,25 @@ class LiveTest extends TestCase
         Http::assertSentCount(1);
     }
 
+    public function test_disconnected_sender_stops_charging_video_before_close_usage(): void
+    {
+        $this->success();
+        $r = $this->draft(1, 'live');
+        $this->postJson("/runs/$r->id/connect", $this->payload())->assertOk();
+        $events = [];
+        foreach ([0 => 'session.started', 1 => 'video_started', 3 => 'first', 4 => 'sent', 5 => 'video_stopped', 12 => 'session.closed'] as $second => $type) {
+            $events[] = ['seq' => count($events) + 1, 'event_id' => 'e'.$second, 'clock_us' => $second * 1000000, 'type' => $type] + match ($type) {
+                'first' => ['media_us' => 0],
+                'session.closed' => ['reason' => 'connection_lost', 'seconds' => 12],
+                default => [],
+            };
+        }
+        $this->postJson("/runs/$r->id/events", compact('events'))->assertSuccessful();
+        $this->postJson("/runs/$r->id/finish", ['reason' => 'disconnect'])
+            ->assertJsonPath('run.video_ms', 4000)->assertJsonPath('run.cost_micro', 11333)
+            ->assertJsonPath('run.media_valid', false)->assertJsonPath('run.reserved_micro', 210000);
+    }
+
     public static function samples(): array
     {
         return [[[3], false], [[3, 4, 12, 13], false], [[3, 6, 9, 12], true]];

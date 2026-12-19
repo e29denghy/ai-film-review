@@ -6,9 +6,16 @@ const props = defineProps<{ rounds: Stub[]; mode: Mode }>();
 const result = ref<Detail[]>([]),
     error = ref(''),
     loading = ref(false);
-const latest = computed(() =>
-    [1, 2, 3].map((n) => props.rounds.find((r) => r.mode === props.mode && r.round === n && r.sealed_at)),
-);
+const latest = computed(() => {
+    const eligible = props.rounds.filter(
+        (r) => r.mode === props.mode && r.sealed_at && r.comparison && r.round >= 1 && r.round <= 3,
+    );
+    for (const key of new Set(eligible.map((r) => r.comparison))) {
+        const group = [1, 2, 3].map((n) => eligible.find((r) => r.round === n && r.comparison === key));
+        if (group.every(Boolean)) return group;
+    }
+    return [];
+});
 async function show() {
     if (result.value.length) {
         result.value = [];
@@ -25,12 +32,12 @@ async function show() {
 }
 </script>
 <template>
-    <section v-if="latest.every(Boolean)" class="stack section-title">
+    <section v-if="latest.length === 3" class="stack section-title">
         <div class="row">
             <button :disabled="loading" @click="show">
                 {{ result.length ? '收起对照' : '对照三轮 P1 首答' }}
             </button>
-            <small>各取最近一次封存记录 · {{ mode.toUpperCase() }}</small>
+            <small>同条件预设各取最近一次封存记录 · {{ mode.toUpperCase() }}</small>
         </div>
         <p role="alert" v-if="error">{{ error }}</p>
         <div v-if="result.length" class="answers">

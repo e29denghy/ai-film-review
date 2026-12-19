@@ -15,6 +15,7 @@ export function useSession(player: () => Player, report: (msg: string) => void, 
         length = 0,
         log = new Journal(),
         lastAnchor = -1;
+    let finishReason = '';
     let closing = false,
         alive = false,
         saved = 0,
@@ -22,15 +23,19 @@ export function useSession(player: () => Player, report: (msg: string) => void, 
         timer = 0,
         deadline = 0,
         wait = 0;
+    function summary() {
+        const end = events.value.findIndex((e) => e.type === 'ended');
+        return end < 0 ? '' : transcript(events.value.slice(end + 1));
+    }
+    function hasSummary() {
+        return !!summary().replace(/评审完毕[。.!！\s]*$/u, '').trim();
+    }
     function emit(signal: Signal) {
         if (!alive || log.events.at(-1)?.type === 'session.closed' || !log.push(signal)) return;
         events.value = log.events.slice();
         seconds.value = log.seconds;
         if (signal.type === output && state.value === '等待评语') {
-            const summary = transcript(
-                events.value.slice(events.value.findIndex((e) => e.type === 'ended') + 1),
-            );
-            if (/\S[\s\S]*评审完毕[。.!！\s]*$/.test(summary)) void stop('complete');
+            if (/\S[\s\S]*评审完毕[。.!！\s]*$/.test(summary())) void stop('complete');
         }
     }
     async function flush() {
@@ -124,6 +129,8 @@ export function useSession(player: () => Player, report: (msg: string) => void, 
     async function stop(reason = 'stop') {
         if (!alive || closing) return;
         closing = true;
+        finishReason = reason;
+        if (state.value === '等待评语') emit({ type: 'answer_end' });
         if (['stall', 'pause'].includes(reason)) emit({ type: reason, media_us: Math.max(lastAnchor, 0) });
         state.value = '收尾中';
         player().stop();
@@ -140,9 +147,12 @@ export function useSession(player: () => Player, report: (msg: string) => void, 
             mic.value = false;
             alive = false;
         }
+        await save();
+    }
+    async function save() {
         try {
             await flush();
-            detail.value = await api<Detail>('/runs/' + runId + '/finish', { reason });
+            detail.value = await api<Detail>('/runs/' + runId + '/finish', { reason: finishReason });
         } catch {
             report('记录未全部封存。请检查连接，重试保存或在历史中处理未完成轮次。');
             state.value = '保存失败';
@@ -153,9 +163,9 @@ export function useSession(player: () => Player, report: (msg: string) => void, 
     }
     async function retry() {
         if (state.value === '保存失败') {
-            alive = true;
-            closing = false;
-            await stop('error');
+            state.value = '收尾中';
+            report('');
+            await save();
         }
     }
     async function voice(on: boolean) {
@@ -175,6 +185,7 @@ export function useSession(player: () => Player, report: (msg: string) => void, 
         }
     }
     function manual() {
+        if (state.value !== '等待评语' || !hasSummary()) return;
         emit({ type: 'manual' });
         void stop('complete');
     }
@@ -204,6 +215,7 @@ export function useSession(player: () => Player, report: (msg: string) => void, 
         retry,
         voice,
         manual,
+        hasSummary,
         leave,
     };
 }

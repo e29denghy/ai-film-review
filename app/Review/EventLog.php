@@ -12,7 +12,7 @@ final class EventLog
 
     const INPUT = 'session.input_transcript.delta';
 
-    const TYPES = ['session.started', 'video_started', 'video_stopped', 'first', 'progress', 'pause', 'stall', 'ended', 'marker', 'sent', 'voice', 'manual',
+    const TYPES = ['session.started', 'video_started', 'video_stopped', 'first', 'progress', 'pause', 'stall', 'ended', 'marker', 'sent', 'voice', 'manual', 'answer_end',
         'session.instructions.appended', 'session.delegation.created', 'session.usage.updated', 'session.closed', self::INPUT, self::OUTPUT];
 
     public static function append(ReviewRun $run, array $batch): void
@@ -24,7 +24,7 @@ final class EventLog
         abort_if(collect($batch)->contains(fn ($e) => ! is_string($e['event_id'] ?? null)), 422);
         $seen = $run->events()->whereIn('event_id', array_column($batch, 'event_id'))->pluck('seq', 'event_id')->all();
         $duration = $run->clip->duration_us;
-        $boundaries = ['session.started', 'first', 'ended', 'session.closed', 'session.instructions.appended', 'video_started', 'video_stopped'];
+        $boundaries = ['session.started', 'first', 'ended', 'session.closed', 'session.instructions.appended', 'video_started', 'video_stopped', 'manual', 'answer_end'];
         $state = $run->events()->whereIn('type', $boundaries)->pluck('type')->flip()->all();
         $lastMedia = $run->events()->whereIn('type', ['first', 'progress'])->reorder('seq', 'desc')->value('media_us') ?? 0;
         foreach ($batch as $event) {
@@ -77,7 +77,7 @@ final class EventLog
                     abort_unless(isset($state['first']) && ! isset($state['ended']), 409);
                 }
             }
-            if (in_array($type, ['voice', 'manual', 'session.instructions.appended'], true)) {
+            if (in_array($type, ['voice', 'manual', 'answer_end', 'session.instructions.appended'], true)) {
                 abort_unless(isset($state['ended']), 409);
             }
             if (in_array($type, $boundaries, true)) {

@@ -121,7 +121,7 @@ const video = ref<HTMLVideoElement>(),
     playing = ref(false),
     speed = ref(1);
 const length = computed(() => clip.value?.duration_us ?? duration[role.value] * 1e6);
-const frame = computed(() => sourceFrame(role.value, us.value, !!clip.value?.mapping));
+const frame = computed(() => sourceFrame(role.value, us.value, !!clip.value?.mapping, length.value));
 const error = ref(''),
     busy = ref(false),
     hash = ref(false),
@@ -244,7 +244,7 @@ async function attach(r: Role, local?: LocalFile) {
         synthetic: !local,
         mapping,
         digest: local?.digest ?? null,
-        duration_us: mapping || !local ? expected : local.us,
+        duration_us: local?.us ?? expected,
     };
     const c = await api<Clip>('/versions/' + versionId.value + '/clips', meta);
     if (local) {
@@ -278,10 +278,7 @@ async function pick(ev: Event, replace: boolean) {
         const local = await readLocal(f, hash.value || (!replace && !!clip.value?.digest));
         try {
             if (!replace && clip.value && !clip.value.synthetic) {
-                if (
-                    Math.abs(local.us - length.value) > 50000 ||
-                    (clip.value.digest && local.digest !== clip.value.digest)
-                )
+                if (local.us !== length.value || (clip.value.digest && local.digest !== clip.value.digest))
                     throw Error('时长或摘要不符，请重新选择原素材');
                 revoke(clipId.value);
                 loaded.set(clipId.value, local);
@@ -403,7 +400,7 @@ async function start() {
                   emit,
                   fail,
               )
-            : new MockTransport(draft.id, r, emit),
+            : new MockTransport(draft.id, r, emit, length.value),
     );
 }
 function jump(e: Entry) {
@@ -483,7 +480,8 @@ onBeforeUnmount(() => {
         <strong v-if="state" role="status">{{ state }} · {{ seconds }} s</strong
         ><span class="tag" :class="{ live: mode === 'live' }"
             >{{ mode === 'mock' ? 'MOCK 演练' : 'LIVE 付费' }} ·
-            {{ round ? '第 ' + round + ' 轮' : '诊断' }}</span
+            {{ round ? '第 ' + round + ' 轮' : '诊断' }}
+            {{ clip && !clip.synthetic && !clip.mapping ? ' · 自定义素材' : '' }}</span
         >
         <span class="muted" v-if="budget"
             >已用 {{ usd(budget.spent) }} / {{ usd(budget.budget) }} · 预留
@@ -734,7 +732,9 @@ onBeforeUnmount(() => {
                     <button v-if="mode === 'live'" :disabled="micBusy" @click="session.voice(!mic)">
                         {{ mic ? '关闭麦克风' : '无答复，授权麦克风说出口令' }}
                     </button>
-                    <button :disabled="!transcript(entries)" @click="session.manual">人工确认答复结束</button>
+                    <button :disabled="!session.hasSummary()" @click="session.manual">
+                        人工确认答复结束
+                    </button>
                 </template>
                 <div v-if="entries.some((e) => e.type === output)" class="transcript">
                     <button
@@ -743,6 +743,9 @@ onBeforeUnmount(() => {
                         @click="jump(e)"
                         :title="candidate(entries, e) === null ? '无候选时间' : '跳到附近的播放锚点'"
                     >
+                        <small v-if="result && result.answer_through != null && e.seq > result.answer_through"
+                            >收尾补充 · 不计首答</small
+                        >
                         {{ e.delta }}
                     </button>
                 </div>

@@ -40,7 +40,8 @@ class FindingController
         $data['quote'] = null;
         if (isset($data['event_id'])) {
             $event = $run->events()->where('type', EventLog::OUTPUT)->where('event_id', $data['event_id'])->first();
-            abort_unless($event, 422, '引用须来自本轮原话');
+            abort_unless($event && ($run->answer_through === null || $event->seq <= $run->answer_through),
+                422, '引用须来自本轮首答或片中提醒');
             $data['quote'] = $event->delta;
         }
         if (isset($data['paired_id'])) {
@@ -62,8 +63,16 @@ class FindingController
     {
         $version = $run->clip->version;
 
+        $clip = $run->clip;
+
         return Finding::whereHas('run', fn ($q) => $q->where('mode', $run->mode)->where('round', $run->round)
-            ->whereNotNull('sealed_at')->whereHas('clip.version', fn ($v) => $v->where('film_id', $version->film_id)->whereKeyNot($version->id)));
+            ->where('prompt_hash', $run->prompt_hash)->where('revision', $run->revision)->where('model', $run->model)
+            ->where('sampling->width', $run->sampling['width'])->where('sampling->height', $run->sampling['height'])
+            ->where('sampling->driver', $run->sampling['driver'])->where('sampling->fps_max', $run->sampling['fps_max'])
+            ->where('sampling->playback', $run->sampling['playback'])->whereNotNull('sealed_at')
+            ->whereHas('clip', fn ($c) => $c->where('role', $clip->role)->where('synthetic', $clip->synthetic)
+                ->where('mapping', $clip->mapping)->where('duration_us', $clip->duration_us)
+                ->whereHas('version', fn ($v) => $v->where('film_id', $version->film_id)->whereKeyNot($version->id))));
     }
 
     public function pairs(ReviewRun $run)

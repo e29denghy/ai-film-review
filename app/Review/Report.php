@@ -17,11 +17,13 @@ class Report
         $runs = $version->runs()->with(['clip', 'findings.paired.run.clip.version', 'events'])->whereNotNull('sealed_at')->orderBy('review_runs.id')->get();
         foreach (['live', 'mock'] as $mode) {
             $group = $runs->where('mode', $mode);
-            $sample = $group->where('valid', true)->where('intervened', false)->where('round', '>', 0);
+            $sample = $group->where('valid', true)->where('intervened', false)
+                ->filter(fn ($r) => Experiment::comparison($r->clip, $r) !== null);
             $prefix = $mode === 'live' ? 'LIVE' : 'MOCK 演练 · 不计入真实样本';
-            yield [$prefix, '共 '.$group->count().' 轮，独立有效样本 '.$sample->count().'。无效轮次不计漏检，干预与诊断单列。'];
-            foreach ($sample->groupBy('round') as $n => $subset) {
-                yield ["$prefix · 第 $n 轮样本 ".$subset->count(), '逐轮复核，仅描述本次样本，不外推至其他影片。'];
+            yield [$prefix, '共 '.$group->count().' 轮，独立有效样本 '.$sample->count().'。无效轮次不计漏检，干预、诊断与自定义素材单列。'];
+            foreach ($sample->groupBy(fn ($r) => $r->round.'-'.Experiment::comparison($r->clip, $r)) as $subset) {
+                $n = $subset->first()->round;
+                yield ["$prefix · 第 $n 轮样本 ".$subset->count().' · #'.$subset->pluck('id')->implode('、#'), '逐轮复核，仅描述本次样本，不外推至其他影片。'];
             }
             foreach ($group as $r) {
                 // Detect secrets across fragment boundaries before adding timestamps.
@@ -29,6 +31,9 @@ class Report
                 $raw = $r->events->where('type', EventLog::OUTPUT)->implode('delta', '');
                 $private = $this->redact($raw) !== $raw;
                 $title = $prefix." · #$r->id · 第 $r->round 轮 · ".$r->clip->role." / $r->template";
+                if ($r->round && Experiment::comparison($r->clip, $r) === null) {
+                    $title .= ' · 自定义素材，不计入预设样本';
+                }
                 $body = [
                     "模型 $r->model · 指令 $r->revision · SHA-256 $r->prompt_hash",
                     '有效性 '.($r->valid ? '有效' : '技术无效')." · $r->reason · 媒体 ".($r->media_valid ? '有效' : '未确认')." · 答复 $r->reply",
@@ -56,7 +61,9 @@ class Report
                         $body[] = '异常 · 收到委派，未调用外部工具';
                     }
                     if ($e->type === EventLog::OUTPUT) {
-                        $body[] = ($after ? '片后' : '片中')." · 会话 {$e->start_ms}–{$e->end_ms} ms · ".($private ? '[已隐藏]' : $e->delta);
+                        $phase = $r->answer_through !== null && $e->seq > $r->answer_through
+                            ? '收尾补充，不计首答' : ($after ? '片后' : '片中');
+                        $body[] = $phase." · 会话 {$e->start_ms}–{$e->end_ms} ms · ".($private ? '[已隐藏]' : $e->delta);
                     }
                 }
                 foreach ($r->findings as $f) {
@@ -86,9 +93,9 @@ class Report
         // Hide the rest of a sensitive line, including spaces in local paths,
         // quoted JSON values, and SDP fields carrying addresses or candidates.
         return preg_replace([
-            '~(?:sk-[\w-]{8,}|Bearer\s+|(?:token|api[_-]?key|authorization|client_secret)["\x27]?\s*[:=])[^\r\n]*~iu',
+            '~(?:sk-[\w-]{8,}|Bearer\s+|(?:token|api[_-]?key|authorization|client_secret|sdp|ice[_-]?candidate)["\x27]?\s*[:=])[^\r\n]*~iu',
             '~(?:file://|(?:https?://)?(?:localhost|127\.0\.0\.1|\[::1\])\b|/(?:Users|home|private|tmp|Volumes|workspace|var|mnt)/|[A-Z]:[\\\\/]|\\\\\\\\)[^\r\n]*~iu',
-            '~(?:^|\s)(?:[vosiuepcbtrzkam]=|candidate:)[^\r\n]*~mi',
+            '~(?:^|\s|["\x27])(?:[vosiuepcbtrzkam]=|candidate:)[^\r\n]*~mi',
         ], ' [已隐藏]', $text) ?? '[已隐藏]';
     }
 

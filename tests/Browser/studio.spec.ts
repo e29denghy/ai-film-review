@@ -142,9 +142,60 @@ test('local-only playback, re-selection and an interrupted run', async ({ page }
     await expect(page.getByRole('status')).toContainText('播放中');
     await page.getByRole('button', { name: '停止' }).click();
     await expect(page.locator('aside')).toContainText('技术无效 · 手动停止');
+    // Interrupt only the final save. Retry must preserve the original result.
+    await page.route('**/runs/*/finish', (route) => route.abort(), { times: 1 });
     await page.getByText('开始本轮演练').click();
+    await page.getByRole('button', { name: '重试保存' }).click({ timeout: 10000 });
     await expect(page.locator('aside')).toContainText('有效 · 已完成');
+    await expect(page.locator('header')).toContainText('自定义素材');
+    // No SHA selected after reload: even identical metadata cannot silently
+    // relink the earlier, sealed evidence to a replacement file.
+    await page.getByLabel('本地 SHA-256 校验').uncheck();
+    await page.getByLabel('更换素材').setInputFiles(file);
+    await expect(page.getByText('开始本轮演练')).toBeEnabled();
+    const firstSave = page.waitForResponse((r) => r.url().endsWith('/finish'));
+    await page.getByText('开始本轮演练').click();
+    const firstRun = (await (await firstSave).json()).run;
+    await expect(page.getByText('首答已封存')).toBeVisible();
+    const nextClip = page.waitForResponse(
+        (r) => r.url().endsWith('/clips') && r.request().method() === 'POST',
+    );
+    await page.getByLabel('更换素材').setInputFiles({ ...file, name: 'replacement.webm' });
+    expect((await (await nextClip).json()).id).not.toBe(firstRun.clip_id);
+    await expect(page.getByText('首答已封存')).not.toBeVisible();
+    await expect(page.getByText('开始本轮演练')).toBeEnabled();
+    await page.getByLabel('本轮历史').selectOption(String(firstRun.id));
+    await expect(page.getByText('请重新选择本机素材')).toBeVisible();
+    expect(sent.join('')).not.toContain('replacement.webm');
     expect(sent.join('')).not.toContain(file.name);
     expect(sent.join('')).not.toContain('blob:');
     expect(sent.join('')).not.toContain(file.buffer.toString('base64').slice(0, 64));
+});
+
+test('stop while drafting prevents late startup', async ({ page }) => {
+    await page.goto('/login');
+    await page.getByLabel('邮箱').fill('studio@example.test');
+    await page.getByLabel('口令').fill(process.env.REVIEW_TEST_PASS!);
+    await page.getByText('进入工作台').click();
+    await page.getByText('载入合成演练').click();
+    const started: string[] = [];
+    page.on('request', (request) => {
+        if (/\/(start|connect)$/.test(request.url())) started.push(request.url());
+    });
+    let resume!: () => void;
+    const ready = new Promise<void>((resolve) => {
+        resume = resolve;
+    });
+    await page.route('**/clips/*/runs', async (route) => {
+        await ready;
+        await route.continue();
+    });
+    await page.getByText('开始本轮演练').click();
+    await expect(page.getByRole('status')).toContainText('准备中');
+    await page.getByRole('button', { name: '停止' }).click();
+    const finish = page.waitForResponse((r) => r.url().endsWith('/finish'));
+    resume();
+    expect((await (await finish).json()).run.valid).toBe(false);
+    await expect(page.getByText('开始本轮演练')).toBeEnabled();
+    expect(started).toEqual([]);
 });

@@ -52,7 +52,7 @@ class PrivacyTest extends TestCase
         $run->findings()->create(['kind' => '假设', 'severity' => '低', 'score' => '证据不足',
             'quote' => 'ers/Editor/My Film/scene.mov', 'event_id' => 'q1',
             'notes' => "v=0\r\no=- 123 1 IN IP4 192.0.2.1\r\nc=IN IP4 192.0.2.2\r\na=rtcp:42 IN IP4 192.0.2.3\n".
-                "file:///Users/Editor/My Film/private.mov\n".'{"token": "DUMMY WITH SPACES"}',
+                "file:///Users/Editor/My Film/private.mov\n".'{"token": "DUMMY WITH SPACES"}'."\n".'{"sdp":"v=0\r\nc=IN IP4 192.0.2.4"}',
             'evidence' => '可公开的依据']);
         foreach (['md', 'html'] as $format) {
             $this->get('/versions/'.$run->clip->version_id.'/report?format='.$format)

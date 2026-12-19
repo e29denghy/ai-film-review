@@ -26,9 +26,11 @@ class FindingTest extends TestCase
         $this->postJson($url, ['quote' => 'injected'] + $payload)->assertUnprocessable();
         $id = $this->postJson($url, $payload)->assertCreated()->assertJsonPath('quote', ' 原话 ')->json('id');
         $this->patchJson("/findings/$id", ['kind' => '假设', 'score' => '相关描述', 'severity' => '中', 'verdict' => '保留风格'])->assertOk();
-        $this->assertSame(' 原话 ', $r->refresh()->first_answer);
+        $this->assertSame(' 原话 ', $r->refresh()->events->first()->delta);
+        $this->assertSame('', $r->first_answer);
+        $this->assertSame('none', $r->reply);
         $v2 = $v->film->versions()->create(['label' => 'V2']);
-        $c = $v2->clips()->create(['role' => 'B', 'duration_us' => 48000000, 'synthetic' => true]);
+        $c = $v2->clips()->create(['role' => 'B', 'duration_us' => 48000000, 'synthetic' => false]);
         $second = $r->replicate();
         $second->clip_id = $c->id;
         $second->save();

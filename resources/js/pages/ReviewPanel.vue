@@ -25,12 +25,16 @@ const draft = (): Finding => ({
     shot: '',
 });
 const form = ref<Finding>(draft());
-const lines = computed(() => props.run.events.filter((e) => e.type === output));
+const lines = computed(() =>
+    props.run.events.filter(
+        (e) => e.type === output && (props.run.answer_through == null || e.seq <= props.run.answer_through),
+    ),
+);
 const selected = computed(() => pairs.value.find((f) => f.id === form.value.paired_id));
 const frame = computed(() =>
     form.value.media_us === null
         ? null
-        : sourceFrame(props.clip.role, form.value.media_us, !!props.clip.mapping),
+        : sourceFrame(props.clip.role, form.value.media_us, !!props.clip.mapping, props.clip.duration_us),
 );
 function seconds(us: number | null) {
     return us == null ? '' : us / 1e6;
@@ -95,7 +99,7 @@ onMounted(async () => {
         </button>
         <form class="stack" @submit.prevent="save">
             <label
-                >首答原话 · 会话时间
+                >首答原话{{ run.round === 5 ? '与片中提醒' : '' }} · 会话时间
                 <select v-model="form.event_id" @change="cite">
                     <option :value="null">无引用</option>
                     <option v-for="e in lines" :value="e.event_id">

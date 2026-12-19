@@ -16,8 +16,16 @@ class LibraryController
     public function index(Request $request)
     {
         $films = $request->user()->films()->with(['versions.clips.runs' => fn ($q) => $q->select(
-            'id', 'clip_id', 'round', 'mode', 'status', 'valid', 'sealed_at', 'reserved_micro'
+            'id', 'clip_id', 'round', 'mode', 'status', 'valid', 'sealed_at', 'reserved_micro',
+            'model', 'prompt_hash', 'sampling', 'revision'
         )])->get();
+
+        foreach (data_get($films, '*.versions.*.clips.*') as $clip) {
+            foreach ($clip->runs as $run) {
+                $run->setAttribute('comparison', $run->round <= 3 ? Experiment::comparison($clip, $run) : null);
+                $run->makeHidden(['model', 'prompt_hash', 'sampling', 'revision']);
+            }
+        }
 
         return ['films' => $films, 'budget' => Budget::snapshot($request->user()), 'matrix' => Experiment::MATRIX];
     }
@@ -52,11 +60,19 @@ class LibraryController
         if (isset($data['mapping'])) {
             abort_unless($version->fps_num === 48 && $version->fps_den === 1 && (! $version->source_us || $version->source_us >= 31000000), 422, '预设要求 48 fps，原片至少 31 秒');
         }
-        if (isset($data['mapping']) || $data['synthetic']) {
+        if ($data['synthetic']) {
             abort_unless(Experiment::DURATIONS[$role] == $data['duration_us'], 422, '预设时长不符');
         }
 
-        return $version->clips()->firstOrCreate($data);
+        if (isset($data['mapping'])) {
+            abort_if(abs(Experiment::DURATIONS[$role] - $data['duration_us']) > 50000, 422, '素材超出预设时长容差');
+        }
+
+        // Re-selection uses the existing ID locally. A new upload of metadata
+        // cannot prove identity without a digest, even at the same duration.
+        return $data['synthetic'] || isset($data['digest'])
+            ? $version->clips()->firstOrCreate($data)
+            : $version->clips()->create($data);
     }
 
     public function delete(Film $film)

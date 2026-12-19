@@ -3,6 +3,7 @@
 namespace App\Review;
 
 use App\Models\Clip;
+use App\Models\ReviewRun;
 use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
 
@@ -21,6 +22,20 @@ final class Experiment
         'P3' => '请边看边说。每发现一处明显疑点，立即用一句话指出人物、动作和可见依据。无疑点时保持安静，避免连续解说。播放结束后单独汇总，不将片后补充冒充实时发现。',
         'P4' => '以下是作者的假设，可能全错。逐项回答同意、部分同意、不同意或无法判断，给出画面证据、其他解释和是否值得修改。',
     ];
+
+    // P1 A/B/C intentionally differ by role and preset duration. Compare
+    // only otherwise matching conditions, excluding arbitrary local clips.
+    public static function comparison(Clip $clip, ReviewRun $run): ?string
+    {
+        if ($run->round === 0 || (! $clip->synthetic && $clip->mapping !== 'preset48')) {
+            return null;
+        }
+        $sampling = $run->sampling;
+        ksort($sampling);
+
+        return hash('sha256', json_encode([$run->mode, $run->revision, $run->model, $run->prompt_hash,
+            $clip->synthetic, $clip->mapping, $sampling], JSON_THROW_ON_ERROR));
+    }
 
     public static function draft(Request $request, Clip $clip): array
     {

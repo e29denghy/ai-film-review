@@ -4,8 +4,20 @@ export const duration = { A: 12, B: 48, C: 24, D: 6 };
 export const names = { A: '原速', B: '已慢放四倍', C: '逐张定格', D: '色块诊断' };
 export const frames = [984, 1026, 1080, 1128, 1137, 1152, 1224, 1272, 1320, 1344, 1374, 1416];
 
-export function sourceFrame(role: Role, us: number, mapped: boolean): number | null {
-    if (!mapped || !Number.isSafeInteger(us) || us < 0 || us >= duration[role] * 1e6 || role === 'D')
+export function sourceFrame(
+    role: Role,
+    us: number,
+    mapped: boolean,
+    actualUs = duration[role] * 1e6,
+): number | null {
+    if (
+        !mapped ||
+        !Number.isSafeInteger(us) ||
+        us < 0 ||
+        us >= actualUs ||
+        us >= duration[role] * 1e6 ||
+        role === 'D'
+    )
         return null;
     return role === 'C'
         ? frames[Math.floor(us / 2e6)]
@@ -59,6 +71,7 @@ export function draftFields(round: number, mode: Mode, questions: string, confir
 export interface Stub {
     id: number;
     clip_id: number;
+    comparison?: string | null;
     round: number;
     mode: Mode;
     status: string;
@@ -122,6 +135,7 @@ export interface Run extends Stub {
     events: Entry[];
     findings: Finding[];
     first_answer: string;
+    answer_through: number | null;
     early: boolean;
     ack: boolean;
     intervened: boolean;
