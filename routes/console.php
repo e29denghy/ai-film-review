@@ -31,7 +31,7 @@ Artisan::command('review:owner', function () {
 })->purpose('交互式创建唯一的本地所有者');
 Artisan::command('review:reconcile {run}', function () {
     $run = ReviewRun::whereNotNull('active_owner')->findOrFail($this->argument('run'));
-    if ($run->status === 'connecting' && $run->updated_at->gt(now()->subMinute())) {
+    if (in_array($run->status, ['connecting', 'cancelling'], true) && $run->updated_at->gt(now()->subMinute())) {
         $this->error('仍在建连，请稍后核对。');
 
         return 1;
@@ -54,7 +54,7 @@ Artisan::command('review:reconcile {run}', function () {
             $run->active_owner = null;
             Seal::finish($run, 'leave');
         }
-        $run->update(['active_owner' => null, 'reserved_micro' => 0, 'status' => 'reconciled', 'cost_micro' => (int) $amount]);
+        $run->update(['active_owner' => null, 'reserved_micro' => 0, 'status' => 'reconciled', 'settled' => true, 'billed_micro' => (int) $amount]);
     });
     $this->info('已人工核对。');
 })->purpose('根据平台账单人工核对未确认会话');

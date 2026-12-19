@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Models\User;
+use App\Review\EventLog;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -68,10 +69,87 @@ class LiveTest extends TestCase
         }
         $this->postJson("$url/events", compact('events'))->assertSuccessful();
         for ($i = 0; $i < 2; $i++) {
-            $this->postJson("$url/finish", ['reason' => 'stop'])->assertJsonPath('run.seconds', 15)->assertJsonPath('run.valid', false)->assertJsonPath('run.settled', true)->assertDontSee('fixture-only')->assertDontSee('test-session');
+            $this->postJson("$url/finish", ['reason' => 'stop'])->assertJsonPath('run.seconds', 15)->assertJsonPath('run.valid', false)->assertJsonPath('run.settled', false)->assertJsonPath('run.cost_micro', 12500)->assertDontSee('fixture-only')->assertDontSee('test-session');
         }
-        $this->assertSame(12500, auth()->user()->refresh()->spent_micro);
+        $this->assertSame(0, auth()->user()->refresh()->spent_micro);
+        $this->assertSame(210000, $r->refresh()->reserved_micro);
+        $this->postJson("/runs/$s->id/connect", $this->payload())->assertConflict();
+        $this->artisan("review:reconcile $r->id")
+            ->expectsConfirmation('已在平台核实会话结束且取得实际费用？此操作会解除本地预留。', 'yes')
+            ->expectsQuestion('本轮实际费用（整数微美元，1 美元 = 1000000）', '13000')->assertSuccessful();
+        $this->postJson("$url/finish", ['reason' => 'stop'])->assertJsonPath('run.settled', true)
+            ->assertJsonPath('run.cost_micro', 12500)->assertJsonPath('run.billed_micro', 13000);
+        $this->assertSame(13000, auth()->user()->refresh()->spent_micro);
         $this->assertNull($r->refresh()->active_owner);
+    }
+
+    public function test_zero_second_browser_close_cannot_release_budget_or_owner(): void
+    {
+        $this->success();
+        $r = $this->draft(1, 'live');
+        $this->postJson("/runs/$r->id/connect", $this->payload())->assertOk();
+        $this->postJson("/runs/$r->id/events", ['events' => [[
+            'seq' => 1, 'event_id' => 'close', 'clock_us' => 0, 'type' => 'session.closed',
+            'reason' => 'close_requested', 'seconds' => 0,
+        ]]])->assertSuccessful();
+        $this->postJson("/runs/$r->id/finish", ['reason' => 'stop'])
+            ->assertJsonPath('run.settled', false)->assertJsonPath('run.reserved_micro', 210000);
+        $this->assertSame(auth()->id(), $r->refresh()->active_owner);
+        $this->deleteJson('/films/'.$r->clip->version->film_id)->assertConflict();
+    }
+
+    public function test_stop_while_connect_is_in_flight_never_reopens_late_success(): void
+    {
+        $r = $this->draft(1, 'live');
+        Http::fake(function () use ($r) {
+            $this->assertSame('connecting', $r->refresh()->status);
+            $this->postJson("/runs/$r->id/finish", ['reason' => 'stop'])
+                ->assertOk()->assertJsonPath('run.status', 'cancelling');
+
+            return Http::response(['session' => ['id' => 'late'], 'transport' => ['sdp' => 'v=0 answer']], 201);
+        });
+        $this->postJson("/runs/$r->id/connect", $this->payload())->assertOk();
+        $this->assertSame('unknown', $r->refresh()->status);
+        $this->assertSame('stop', $r->reason);
+        $this->assertSame(210000, $r->reserved_micro);
+        $this->assertNotNull($r->sealed_at);
+        $this->assertNotNull($r->active_owner);
+        Http::assertSentCount(1);
+    }
+
+    public static function samples(): array
+    {
+        return [[[3], false], [[3, 4, 12, 13], false], [[3, 6, 9, 12], true]];
+    }
+
+    #[DataProvider('samples')]
+    public function test_continuous_outbound_coverage_and_sender_time(array $samples, bool $valid): void
+    {
+        $this->success();
+        $r = $this->draft(1, 'live');
+        $this->postJson("/runs/$r->id/connect", $this->payload())->assertOk();
+        $events = [];
+        $add = function ($type, $time, $extra = []) use (&$events) {
+            $n = count($events) + 1;
+            $events[] = ['type' => $type, 'clock_us' => $time * 1000000, 'seq' => $n, 'event_id' => 'e'.$n] + $extra;
+        };
+        $add('session.started', 0);
+        $add('video_started', 0);
+        $add('first', 2, ['media_us' => 0]);
+        foreach ($samples as $s) {
+            $add('sent', $s);
+        }
+        $add('ended', 14, ['media_us' => 12000000]);
+        $add('video_stopped', 14);
+        $add(EventLog::OUTPUT, 15, ['start_ms' => 14000, 'end_ms' => 15000, 'delta' => '总结。评审完毕。']);
+        $add('session.closed', 20, ['reason' => 'close_requested', 'seconds' => 20, 'paused_seconds' => 2]);
+        foreach (array_chunk($events, 4) as $batch) {
+            $this->postJson("/runs/$r->id/events", ['events' => $batch])->assertSuccessful();
+        }
+        $this->postJson("/runs/$r->id/finish", ['reason' => 'complete'])
+            ->assertJsonPath('run.media_valid', $valid)->assertJsonPath('run.valid', $valid)
+            ->assertJsonPath('run.video_ms', 14000)->assertJsonPath('run.standby_seconds', 2)
+            ->assertJsonPath('run.cost_micro', 20333)->assertJsonPath('run.settled', false);
     }
 
     public static function failures(): array
@@ -100,6 +178,6 @@ class LiveTest extends TestCase
         $this->assertSame(210000, $r->refresh()->reserved_micro);
         $this->artisan("review:reconcile $r->id")->expectsConfirmation('已在平台核实会话结束且取得实际费用？此操作会解除本地预留。', 'yes')->expectsQuestion('本轮实际费用（整数微美元，1 美元 = 1000000）', '8000')->assertSuccessful();
         $this->assertNull($r->refresh()->active_owner);
-        $this->assertSame(8000,auth()->user()->refresh()->spent_micro);
+        $this->assertSame(8000, auth()->user()->refresh()->spent_micro);
     }
 }

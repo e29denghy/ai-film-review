@@ -124,7 +124,6 @@ export function useSession(player: () => Player, report: (msg: string) => void, 
     async function stop(reason = 'stop') {
         if (!alive || closing) return;
         closing = true;
-        if (state.value === '播放中' && reason !== 'disconnect') emit({ type: 'video_stopped' });
         if (['stall', 'pause'].includes(reason)) emit({ type: reason, media_us: Math.max(lastAnchor, 0) });
         state.value = '收尾中';
         player().stop();

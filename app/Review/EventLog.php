@@ -12,7 +12,7 @@ final class EventLog
 
     const INPUT = 'session.input_transcript.delta';
 
-    const TYPES = ['session.started', 'video_stopped', 'first', 'progress', 'pause', 'stall', 'ended', 'marker', 'sent', 'voice', 'manual',
+    const TYPES = ['session.started', 'video_started', 'video_stopped', 'first', 'progress', 'pause', 'stall', 'ended', 'marker', 'sent', 'voice', 'manual',
         'session.instructions.appended', 'session.delegation.created', 'session.usage.updated', 'session.closed', self::INPUT, self::OUTPUT];
 
     public static function append(ReviewRun $run, array $batch): void
@@ -24,7 +24,7 @@ final class EventLog
         abort_if(collect($batch)->contains(fn ($e) => ! is_string($e['event_id'] ?? null)), 422);
         $seen = $run->events()->whereIn('event_id', array_column($batch, 'event_id'))->pluck('seq', 'event_id')->all();
         $duration = $run->clip->duration_us;
-        $boundaries = ['session.started', 'first', 'ended', 'session.closed', 'session.instructions.appended', 'sent'];
+        $boundaries = ['session.started', 'first', 'ended', 'session.closed', 'session.instructions.appended', 'video_started', 'video_stopped'];
         $state = $run->events()->whereIn('type', $boundaries)->pluck('type')->flip()->all();
         $lastMedia = $run->events()->whereIn('type', ['first', 'progress'])->reorder('seq', 'desc')->value('media_us') ?? 0;
         foreach ($batch as $event) {
@@ -67,6 +67,15 @@ final class EventLog
                     abort_unless(isset($state['first']), 409);
                 }
                 $lastMedia = $row['media_us'];
+            }
+            if (in_array($type, ['video_started', 'sent', 'video_stopped'], true)) {
+                abort_unless($run->mode === 'live' && isset($state['session.started']) && ! isset($state['video_stopped']), 409);
+                if ($type !== 'video_started') {
+                    abort_unless(isset($state['video_started']), 409);
+                }
+                if ($type === 'sent') {
+                    abort_unless(isset($state['first']) && ! isset($state['ended']), 409);
+                }
             }
             if (in_array($type, ['voice', 'manual', 'session.instructions.appended'], true)) {
                 abort_unless(isset($state['ended']), 409);

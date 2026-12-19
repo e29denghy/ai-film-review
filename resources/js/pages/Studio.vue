@@ -54,6 +54,7 @@ const statusNames: Record<string, string> = {
     connected: '未封存',
     playing: '未封存',
     connecting: '协商中',
+    cancelling: '建连已取消，待核对',
 };
 const reasons: Record<string, string> = {
     complete: '已完成',
@@ -340,6 +341,11 @@ async function recover(id: number) {
     await refresh();
     await openRun(id);
 }
+let cancelled = false;
+function stopRun(reason = 'stop') {
+    if (state.value === '准备中') cancelled = true;
+    else void session.stop(reason);
+}
 async function start() {
     if (!ready.value || state.value) return;
     const live = mode.value === 'live';
@@ -367,12 +373,24 @@ async function start() {
         scale = Math.min(1, 1280 / w, 720 / h);
     const width = Math.max(2, Math.floor((w * scale) / 2) * 2),
         height = Math.max(2, Math.floor((h * scale) / 2) * 2);
-    const draft = await api<{ id: number; limit_seconds: number }>('/clips/' + clipId.value + '/runs', {
-        ...draftFields(r, mode.value, questions.value, accepted.value),
-        width,
-        height,
-        driver: player.driver,
-    });
+    cancelled = false;
+    state.value = '准备中';
+    let draft: { id: number; limit_seconds: number };
+    try {
+        draft = await api<typeof draft>('/clips/' + clipId.value + '/runs', {
+            ...draftFields(r, mode.value, questions.value, accepted.value),
+            width,
+            height,
+            driver: player.driver,
+        });
+        if (cancelled || document.hidden) {
+            await api('/runs/' + draft.id + '/finish', { reason: 'leave' });
+            await refresh();
+            return;
+        }
+    } finally {
+        state.value = '';
+    }
     clear();
     await session.run(draft.id, length.value, live ? draft.limit_seconds : 0, (emit, fail) =>
         live
@@ -397,13 +415,14 @@ function dropSource() {
     sourceFile.value = undefined;
 }
 function leave() {
+    cancelled = true;
     dropSource();
     session.leave();
     player?.stop();
     for (const id of loaded.keys()) revoke(id);
 }
 function visibility() {
-    if (document.hidden && state.value) void session.stop('leave');
+    if (document.hidden && state.value) stopRun('leave');
 }
 onMounted(() => {
     player = new Player(
@@ -472,7 +491,7 @@ onBeforeUnmount(() => {
                 usd(mode === 'live' && state ? Math.max(budget.reserved, budget.estimate) : budget.reserved)
             }}</span
         >
-        <button class="stop" @click="session.stop()" :disabled="!state || state === '收尾中'">
+        <button class="stop" @click="stopRun()" :disabled="!state || state === '收尾中'">
             <Square />停止
         </button>
         <button title="退出" :disabled="locked" @click="router.post('/logout')"><LogOut /></button>
@@ -747,8 +766,10 @@ onBeforeUnmount(() => {
                         {{
                             result.mode === 'mock'
                                 ? 'MOCK 不计费'
-                                : (result.settled ? '已收到关闭用量' : '结算未确认') +
-                                  ' ' +
+                                : (result.settled && result.billed_micro !== null
+                                      ? '已人工核账 ' + usd(result.billed_micro)
+                                      : '结算未确认') +
+                                  ' · 估计 ' +
                                   usd(result.cost_micro)
                         }}</small
                     >

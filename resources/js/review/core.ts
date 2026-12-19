@@ -130,6 +130,7 @@ export interface Run extends Stub {
     settled: boolean;
     seconds: number;
     cost_micro: number;
+    billed_micro: number | null;
     reason: string;
     close_reason: string;
     observation: string | null;

@@ -65,10 +65,10 @@ class LiveController
         try {
             $response = Http::withToken(config('review.key'))->asJson()->acceptJson()->withoutRedirecting()
                 ->connectTimeout(5)->timeout(15)->post(self::ENDPOINT, [
-                 'session' => ['model' => $run->model, 'instructions' => $run->instructions, 'store' => false,
-                     'client' => ['data_channel' => ['allowed_client_events' => ['session.instructions.append', 'session.close']]]],
-                 'transport' => ['type' => 'webrtc', 'sdp' => $data['sdp']],
-             ]);
+                    'session' => ['model' => $run->model, 'instructions' => $run->instructions, 'store' => false,
+                        'client' => ['data_channel' => ['allowed_client_events' => ['session.instructions.append', 'session.close']]]],
+                    'transport' => ['type' => 'webrtc', 'sdp' => $data['sdp']],
+                ]);
         } catch (\Throwable) {
             return $this->failed($run);
         }
@@ -77,7 +77,13 @@ class LiveController
         if ($response->status() !== 201 || ! is_string($id) || ! preg_match('/^[\w.-]{1,160}$/D', $id) || ! is_string($sdp) || ! str_starts_with($sdp, 'v=0') || strlen($sdp) > 131072) {
             return $this->failed($run, $response->status());
         }
-        $run->update(['status' => 'connected', 'session_id' => $id]);
+        DB::transaction(function () use ($run, $id) {
+            $run->refresh();
+            if ($run->active_owner) {
+                // A late 201 must not reopen a run sealed during negotiation.
+                $run->update(['status' => $run->sealed_at ? 'unknown' : 'connected', 'session_id' => $id]);
+            }
+        });
 
         return response()->json(['sdp' => $sdp])->header('Cache-Control', 'no-store');
     }
@@ -85,8 +91,16 @@ class LiveController
     private function failed(ReviewRun $run, int $status = 0)
     {
         $known = in_array($status, [400, 401, 403, 404, 422, 429], true);
-        $run->update(['status' => $known ? 'rejected' : 'unknown', 'reason' => $known ? 'http_'.$status : 'uncertain',
-            'reserved_micro' => $known ? 0 : $run->reserved_micro, 'active_owner' => $known ? null : $run->active_owner, 'sealed_at' => now()]);
+        DB::transaction(function () use ($run, $known, $status) {
+            $run->refresh();
+            if (! $run->active_owner) {
+                return;
+            }
+            $run->update(['status' => $known ? 'rejected' : 'unknown',
+                'reason' => $run->reason ?? ($known ? 'http_'.$status : 'uncertain'),
+                'reserved_micro' => $known ? 0 : $run->reserved_micro,
+                'active_owner' => $known ? null : $run->active_owner, 'sealed_at' => $run->sealed_at ?? now()]);
+        });
 
         return response()->json(['message' => $known ? "实测请求被拒绝（{$status}），未自动重试。" : '连接状态不明，保留预留，请核对平台。'], 502)->header('Cache-Control', 'no-store');
     }
@@ -94,7 +108,7 @@ class LiveController
     public function observation(Request $request, ReviewRun $run)
     {
         abort_unless($run->sealed_at && $run->mode === 'live', 409);
-        $run->update(Input::only($request,['observation' => 'required|in:matched,missed,uncertain']));
+        $run->update(Input::only($request, ['observation' => 'required|in:matched,missed,uncertain']));
 
         return response()->noContent();
     }

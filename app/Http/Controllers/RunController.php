@@ -41,8 +41,12 @@ class RunController
         $data = Input::only($request, ['reason' => 'required|in:complete,stop,pause,stall,leave,error,limit,no_video,timeout,disconnect']);
         DB::transaction(function () use ($run, $data) {
             $run->refresh();
-            abort_if($run->status === 'connecting', 409);
+            $pending = $run->status === 'connecting';
+            abort_if($pending && $data['reason'] === 'complete', 409);
             Seal::finish($run, $data['reason']);
+            if ($pending) {
+                $run->update(['status' => 'cancelling']);
+            }
         });
 
         return $this->show($run);

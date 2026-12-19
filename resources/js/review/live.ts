@@ -119,18 +119,23 @@ export class OpenAILiveTransport implements ReviewTransport {
     private remote?: HTMLAudioElement;
     private disposed = false;
     private closing = false;
-    private sent = false;
+    private samples = 0;
+    private attached = false;
+    private signaling = false;
     private stoppedVideo = false;
     private negotiated = false;
     private statsBusy = false;
-    private start = 0;
+    private lastGrowth?: number;
     private redraw = 0;
     private frame = 0;
     private statsTimer = 0;
     private waiters = new Set<() => void>();
     private probe = new Outbound();
     private protocol = new LiveEvents(
-        (s) => this.emit(s),
+        (s) => {
+            if (s.type === 'session.closed') void this.stopVideo()?.catch(() => {});
+            this.emit(s);
+        },
         (msg) => this.send(msg),
     );
     constructor(
@@ -147,11 +152,16 @@ export class OpenAILiveTransport implements ReviewTransport {
         return new Promise<void>((resolve, reject) => {
             const started = performance.now();
             const check = () => {
-                if (!this.disposed && !until() && performance.now() - started < timeout) return;
+                try {
+                    const ready = !this.disposed && until();
+                    if (!ready && !this.disposed && performance.now() - started < timeout) return;
+                    if (ready) resolve();
+                    else reject(Error('等待 Live 信令超时或连接已释放'));
+                } catch (error) {
+                    reject(error);
+                }
                 clearInterval(interval);
                 this.waiters.delete(check);
-                if (!this.disposed && until()) resolve();
-                else reject(Error('等待 Live 信令超时或连接已释放'));
             };
             const interval = window.setInterval(check, 40);
             this.waiters.add(check);
@@ -218,16 +228,24 @@ export class OpenAILiveTransport implements ReviewTransport {
         const sdp = pc.localDescription?.sdp;
         if (!sdp?.includes('a=candidate:')) throw Error('未收集到 ICE 候选，未发起付费连接，仅支持本地复核');
         if (!videoNegotiated(sdp)) throw Error('未协商 H.264，仅支持本地复核');
-        const answer = await api<{ sdp: string }>('/runs/' + this.id + '/connect', {
-            sdp,
-            authorized: true,
-            request_id: crypto.randomUUID(),
-            estimate: this.estimate,
-        });
+        // If stop races a paid POST, finish signaling only to send session.close.
+        // Never attach the film after cancellation or retry the POST.
+        this.signaling = true;
+        try {
+            const answer = await api<{ sdp: string }>('/runs/' + this.id + '/connect', {
+                sdp,
+                authorized: true,
+                request_id: crypto.randomUUID(),
+                estimate: this.estimate,
+            });
+            if (this.disposed) throw Error('会话已释放');
+            await pc.setRemoteDescription({ type: 'answer', sdp: answer.sdp });
+            this.negotiated = true;
+            if (!videoNegotiated(answer.sdp, true)) throw Error('服务端未接收 H.264 视频');
+        } finally {
+            this.signaling = false;
+        }
         this.checkActive();
-        await pc.setRemoteDescription({ type: 'answer', sdp: answer.sdp });
-        this.negotiated = true;
-        if (!videoNegotiated(answer.sdp, true)) throw Error('服务端未接收 H.264 视频');
         await this.wait(() => dc.readyState === 'open' && this.protocol.started, 12000);
         this.checkActive();
         const canvas = document.createElement('canvas');
@@ -252,11 +270,23 @@ export class OpenAILiveTransport implements ReviewTransport {
         if (!this.track) throw Error('无法采集画面');
         await this.video.replaceTrack(this.track);
         this.checkActive();
-        this.start = performance.now();
-        await this.measure();
-        this.statsTimer = window.setInterval(() => {
+        this.attached = true;
+        this.emit({ type: 'video_started' });
+        // Start the coverage window on the first playback anchor, not a still preview.
+    }
+    progress(_us: number) {
+        if (this.lastGrowth !== undefined || !this.attached || this.stoppedVideo) return;
+        this.lastGrowth = performance.now();
+        const sample = () => {
+            if (this.stoppedVideo) return;
+            if (this.stale()) return this.fail('no_video');
             void this.measure().catch(() => this.fail('no_video'));
-        }, 500);
+        };
+        this.statsTimer = window.setInterval(sample, 500);
+        sample();
+    }
+    private stale() {
+        return this.lastGrowth === undefined || performance.now() - this.lastGrowth > 4000;
     }
     private async measure() {
         if (this.statsBusy || !this.video || this.stoppedVideo) return;
@@ -264,35 +294,37 @@ export class OpenAILiveTransport implements ReviewTransport {
         try {
             const stats = await this.video.getStats();
             if (this.stoppedVideo) return;
+            if (this.stale()) return this.fail('no_video');
+            let grew = false;
             stats.forEach((stat) => {
                 if (stat.type === 'outbound-rtp' && (stat.kind ?? stat.mediaType) === 'video') {
-                    if (
-                        this.probe.check(stat.bytesSent, stat.framesSent ?? stat.framesEncoded) &&
-                        !this.sent
-                    ) {
-                        this.sent = true;
-                        this.emit({ type: 'sent' });
-                    }
+                    if (this.probe.check(stat.bytesSent, stat.framesSent ?? stat.framesEncoded)) grew = true;
                 }
             });
-            if (!this.sent && performance.now() - this.start > 4000) this.fail('no_video');
+            if (grew) {
+                this.lastGrowth = performance.now();
+                this.samples++;
+                this.emit({ type: 'sent' });
+            }
         } finally {
             this.statsBusy = false;
         }
     }
-    progress() {}
     private stopVideo() {
+        if (this.stoppedVideo) return;
         this.stoppedVideo = true;
         clearInterval(this.redraw);
         clearInterval(this.statsTimer);
         if (this.frame && this.source instanceof HTMLVideoElement)
             this.source.cancelVideoFrameCallback(this.frame);
         this.track?.stop();
+        if (this.attached) this.emit({ type: 'video_stopped' });
         return this.video?.replaceTrack(null);
     }
     async end() {
+        const covered = this.samples >= 2 && !this.stale();
         await this.stopVideo();
-        if (!this.sent) {
+        if (!covered) {
             this.fail('no_video');
             return;
         }
@@ -352,10 +384,11 @@ export class OpenAILiveTransport implements ReviewTransport {
         this.closing = true;
         void this.stopVideo()?.catch(() => {});
         this.releaseMic();
-        if (this.protocol.closed || !this.negotiated) return;
+        if (this.protocol.closed || (!this.signaling && !this.negotiated)) return;
         let requested = false;
         await this.wait(() => {
-            if (!requested && this.dc?.readyState === 'open' && !this.protocol.closed) {
+            if (!this.signaling && !this.negotiated) return true;
+            if (this.negotiated && !requested && this.dc?.readyState === 'open' && !this.protocol.closed) {
                 requested = true;
                 this.send({ type: 'session.close', event_id: crypto.randomUUID() });
             }

@@ -159,14 +159,16 @@ test('offline H264 peer receives red and blue pixels and acknowledges the end', 
         }
         try {
             await t.open();
+            t.progress(0);
             const red = await seen(0);
             paint('blue');
             const blue = await seen(2);
-            for (let i = 0; i < 25 && !events.some((e) => e.type === 'sent'); i++) await delay(100);
+            for (let i = 0; i < 25 && events.filter((e) => e.type === 'sent').length < 2; i++)
+                await delay(100);
             await t.end();
             await delay(250);
             await t.close();
-            return { red, blue, issues, types: events.map((e) => e.type) };
+            return { red, blue, issues, types: Array.from(new Set(events.map((e) => e.type))) };
         } finally {
             t.dispose();
             peer.close();
@@ -178,7 +180,9 @@ test('offline H264 peer receives red and blue pixels and acknowledges the end', 
         issues: [],
         types: [
             'session.started',
+            'video_started',
             'sent',
+            'video_stopped',
             'session.instructions.appended',
             'session.output_transcript.delta',
             'session.closed',
