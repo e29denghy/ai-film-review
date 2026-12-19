@@ -4,6 +4,7 @@ import {router} from '@inertiajs/vue3'
 import {Clapperboard,LogOut,Plus,Play,Pause,Square,StepBack,StepForward,Bookmark,Upload,FileDown,Trash2,MonitorPlay,Check,FlaskConical,AudioLines} from '@lucide/vue'
 import {api,usd,sourceFrame,transcript,output,input,candidate,duration,names,type Clip,type Role,type Mode,type Library,type Detail,type Entry} from '../review/core'
 import {readLocal,Player,type LocalFile} from '../review/player'
+import {OpenAILiveTransport,capability} from '../review/live'
 import {MockTransport} from '../review/transport'
 import {useSession} from '../review/session'
 const library=ref<Library>(),filmId=ref(0),versionId=ref(0),round=ref(1),mode=ref<Mode>('mock')
@@ -134,16 +135,21 @@ async function recover(id:number){
  await api('/runs/'+id+'/finish',{reason:'leave'});await refresh();await openRun(id)
 }
 async function start(){
- if(!ready.value||locked.value)return
+ if(!ready.value||state.value)return
  const live=mode.value==='live'
- if(live)throw Error('实测尚未开启')
+ if(live){
+  const missing=capability()
+  if(missing)throw Error(missing)
+  if(!budget.value?.enabled || budget.value.pending || (clip.value?.synthetic && round.value!==0))throw Error('请使用本地素材或色块诊断，并先处理未结会话')
+  if(!confirm('仅授权本轮付费审片。视频画面和本轮指令将发往 OpenAI，预计预留 '+usd(budget.value.estimate)+'，实际可能更高。确认继续？'))return
+ }
  const r=round.value
  player.stop();player.seek(0);speed.value=1
  const w=file.value?.width??960,h=file.value?.height??540,scale=Math.min(1,1280/w,720/h)
  const width=Math.max(2,Math.floor(w*scale/2)*2),height=Math.max(2,Math.floor(h*scale/2)*2)
  const draft=await api<{id:number;limit_seconds:number}>('/clips/'+clipId.value+'/runs',{round:r,mode:mode.value,width,height,driver:player.driver,...(r===6?{hypotheses:questions.value,confirmed:accepted.value}:{})})
  clear()
- await session.run(draft.id,length.value,0,emit=>new MockTransport(draft.id,r,emit))
+ await session.run(draft.id,length.value,live?draft.limit_seconds:0,(emit,fail)=>live?new OpenAILiveTransport(draft.id,player.source,width,height,budget.value!.estimate,emit,fail):new MockTransport(draft.id,r,emit))
 }
 function jump(e:Entry){const at=candidate(entries.value,e);if(at!==null)seek(at)}
 function leave(){session.leave();player?.stop();for(const id of loaded.keys())revoke(id)}
@@ -164,7 +170,7 @@ onBeforeUnmount(()=>{leave();window.removeEventListener('keydown',key);window.re
  <select aria-label="版本" :disabled="locked" v-model="versionId" @change="select(1)"><option v-for="v in film?.versions" :value="v.id">{{v.label}}</option></select>
  <button title="增加版本" :disabled="!film||locked" @click="newProject(false)"><Plus/></button>
  </div>
- <span class="tag" :class="{live:mode==='live'}">{{mode==='mock'?'MOCK 演练':'LIVE 付费'}} · {{round?'第 '+round+' 轮':'诊断'}}</span>
+ <strong v-if="state" role="status">{{state}} · {{seconds}} s</strong><span class="tag" :class="{live:mode==='live'}">{{mode==='mock'?'MOCK 演练':'LIVE 付费'}} · {{round?'第 '+round+' 轮':'诊断'}}</span>
  <span class="muted" v-if="budget">已用 {{usd(budget.spent)}} / {{usd(budget.budget)}} · 预留 {{usd(budget.reserved)}}</span>
  <button class="stop" @click="session.stop()" :disabled="!state||state==='收尾中'"><Square/>停止</button>
  <button title="退出" :disabled="locked" @click="router.post('/logout')"><LogOut/></button>
@@ -229,7 +235,7 @@ onBeforeUnmount(()=>{leave();window.removeEventListener('keydown',key);window.re
  <label>本轮待核实假设<textarea v-model="questions" maxlength="2000" placeholder="逐项写下假设，仅本轮注入"></textarea></label>
  <label class="check"><input v-model="accepted" type="checkbox">确认仅向 P4 提供上述假设</label>
  </template>
- <p v-if="mode==='live'" class="warn">视频将离开本机。限时 {{budget?.limit}} 秒，预计预留 {{usd(budget?.estimate??0)}}，平台账单为准。</p>
+ <p v-if="mode==='live'" class="warn">{{capability()}} 视频将离开本机。限时 {{budget?.limit}} 秒，预计预留 {{usd(budget?.estimate??0)}}，平台账单为准。</p>
  <button :class="mode==='live'?'stop':'primary'" :disabled="locked||!ready||(round===6&&(!questions.trim()||!accepted))" @click="safely(start)"><Play/>{{mode==='live'?'开始付费审片':'开始本轮演练'}}</button>
  <small>{{mode==='mock'?'本机模拟 · 不计费 · 不纳入真实样本':'仅发送画面 · 每轮独立授权'}} · 全程 1×</small>
  <select v-if="history.length" aria-label="本轮历史" :value="result?.id??0" @change="safely(()=>openRun(+($event.target as HTMLSelectElement).value))"><option disabled value="0">本轮历史记录</option><option v-for="r in history" :value="r.id">#{{r.id}} · {{!r.sealed_at?'未封存':r.valid?'完成':'无效'}}</option></select>
@@ -247,6 +253,8 @@ onBeforeUnmount(()=>{leave();window.removeEventListener('keydown',key);window.re
  <template v-if="result?.sealed_at">
  <strong :class="result.valid?'accent':'warn'">{{result.valid?'有效':'技术无效'}} · {{result.reason}} {{result.early?'提前开口':''}} {{result.intervened?'有人为干预':''}}</strong>
  <small>画面{{result.media_valid?'通路有效':'未验证'}} · {{({none:'无答复',truncated:'截断',complete:'已答复'} as Record<string,string>)[result.reply]}} · {{result.ack?'指令已确认':'指令未确认'}} · {{result.mode==='mock'?'MOCK 不计费':(result.settled?'已收到关闭用量':'结算未确认')+' '+usd(result.cost_micro)}}</small>
+ <label v-if="result.mode==='live'">模型描述与画面是否相符（人工核实）
+ <select :value="result.observation??''" @change="safely(async()=>{await api('/runs/'+result!.id+'/observation',{observation:($event.target as HTMLSelectElement).value});await openRun(result!.id)})"><option disabled value="">待核实</option><option value="matched">相符</option><option value="missed">未观察到</option><option value="uncertain">无法判断</option></select></label>
  <p v-if="detail?.hypotheses">预登记假设 · {{detail.hypotheses}}</p>
  <p v-if="detail?.questions">P4 · {{detail.questions}}</p>
  </template>

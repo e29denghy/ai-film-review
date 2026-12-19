@@ -16,3 +16,24 @@ Artisan::command('review:owner', function(){
  });
  $this->info('已创建本地所有者。');
 })->purpose('交互式创建唯一的本地所有者');
+Artisan::command('review:reconcile {run}',function(){
+ $run=\App\Models\ReviewRun::whereNotNull('active_owner')->findOrFail($this->argument('run'));
+ if($run->status==='connecting' && $run->updated_at->gt(now()->subMinute())){
+   $this->error('仍在建连，请稍后核对。');return 1;
+ }
+ if(!$this->confirm('已在平台核实会话结束且取得实际费用？此操作会解除本地预留。'))return 1;
+ $amount=$this->ask('本轮实际费用（整数微美元，1 美元 = 1000000）');
+ if(!ctype_digit((string)$amount)||strlen((string)$amount)>12)return 1;
+ DB::transaction(function()use($run,$amount){
+    $run->refresh();
+    if(!$run->active_owner)throw new RuntimeException('已经完成核对');
+    User::whereKey($run->active_owner)->increment('spent_micro',(int)$amount);
+    if(!$run->sealed_at){
+      // Preserve existing fragments, without inventing a remote close.
+      $run->active_owner=null;
+      \App\Review\Seal::finish($run,'leave');
+    }
+    $run->update(['active_owner'=>null,'reserved_micro'=>0,'status'=>'reconciled','cost_micro'=>(int)$amount]);
+ });
+ $this->info('已人工核对。');
+})->purpose('根据平台账单人工核对未确认会话');

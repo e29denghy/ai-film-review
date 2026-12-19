@@ -18,6 +18,8 @@ Route::middleware(['auth','throttle:300,1'])->group(function(){
  Route::prefix('/runs/{run}')->middleware('can:access,run')->group(function(){
    Route::get('/',[RunController::class,'show']);
    Route::post('/start',[RunController::class,'start']);
+   Route::post('/connect',[LiveController::class,'connect'])->middleware('throttle:6,1,live');
+   Route::post('/observation',[LiveController::class,'observation']);
    Route::post('/events',[RunController::class,'events']);
    Route::post('/finish',[RunController::class,'finish']);
  });
