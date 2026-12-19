@@ -1,0 +1,167 @@
+{
+  "version": 1,
+  "purpose": "Offline test fixtures only. Do not send these to the model.",
+  "source": {
+    "fps_num": 48,
+    "fps_den": 1,
+    "start_frame": 912,
+    "end_frame_exclusive": 1488
+  },
+  "clip_modes": {
+    "A": {
+      "duration_us": 12000000,
+      "speed_num": 1,
+      "speed_den": 1
+    },
+    "B": {
+      "duration_us": 48000000,
+      "speed_num": 1,
+      "speed_den": 4
+    },
+    "C": {
+      "duration_us": 24000000,
+      "hold_us": 2000000,
+      "frames": [
+        984,
+        1026,
+        1080,
+        1128,
+        1137,
+        1152,
+        1224,
+        1272,
+        1320,
+        1344,
+        1374,
+        1416
+      ]
+    }
+  },
+  "runs": [
+    {
+      "round": 1,
+      "clip": "A",
+      "prompt": "P1"
+    },
+    {
+      "round": 2,
+      "clip": "B",
+      "prompt": "P1"
+    },
+    {
+      "round": 3,
+      "clip": "C",
+      "prompt": "P1"
+    },
+    {
+      "round": 4,
+      "clip": "B",
+      "prompt": "P2"
+    },
+    {
+      "round": 5,
+      "clip": "B",
+      "prompt": "P3"
+    },
+    {
+      "round": 6,
+      "clip": "C",
+      "prompt": "P4"
+    }
+  ],
+  "frame_cases": [
+    {
+      "clip": "A",
+      "media_us": 0,
+      "expected_source_frame": 912
+    },
+    {
+      "clip": "A",
+      "media_us": 4687500,
+      "expected_source_frame": 1137
+    },
+    {
+      "clip": "A",
+      "media_us": 11999999,
+      "expected_source_frame": 1487
+    },
+    {
+      "clip": "A",
+      "media_us": 12000000,
+      "expected_source_frame": null
+    },
+    {
+      "clip": "B",
+      "media_us": -1,
+      "expected_source_frame": null
+    },
+    {
+      "clip": "B",
+      "media_us": 18750000,
+      "expected_source_frame": 1137
+    },
+    {
+      "clip": "B",
+      "media_us": 47999999,
+      "expected_source_frame": 1487
+    },
+    {
+      "clip": "B",
+      "media_us": 48000000,
+      "expected_source_frame": null
+    },
+    {
+      "clip": "C",
+      "media_us": 0,
+      "expected_source_frame": 984
+    },
+    {
+      "clip": "C",
+      "media_us": 7999999,
+      "expected_source_frame": 1128
+    },
+    {
+      "clip": "C",
+      "media_us": 8000000,
+      "expected_source_frame": 1137
+    },
+    {
+      "clip": "C",
+      "media_us": 9999999,
+      "expected_source_frame": 1137
+    },
+    {
+      "clip": "C",
+      "media_us": 10000000,
+      "expected_source_frame": 1152
+    },
+    {
+      "clip": "C",
+      "media_us": 20000000,
+      "expected_source_frame": 1374
+    },
+    {
+      "clip": "C",
+      "media_us": 23999999,
+      "expected_source_frame": 1416
+    },
+    {
+      "clip": "C",
+      "media_us": 24000000,
+      "expected_source_frame": null
+    }
+  ],
+  "cost_cases": {
+    "active_video_seconds": 204,
+    "audio_only_seconds": 360,
+    "standby_seconds": 0,
+    "expected_video_micro_usd": 238000,
+    "expected_total_micro_usd": 538000,
+    "cumulative_usage_seconds": [
+      12,
+      15,
+      15
+    ],
+    "expected_cumulative_seconds": 15
+  }
+}
