@@ -1,6 +1,7 @@
 <?php
 
 use App\Http\Middleware\HandleInertiaRequests;
+use App\Http\Middleware\LocalRequest;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Configuration\Middleware;
@@ -15,15 +16,16 @@ return Application::configure(basePath: dirname(__DIR__))
     )
     ->withMiddleware(function (Middleware $middleware): void {
 
-        $middleware->prepend(\App\Http\Middleware\LocalRequest::class);
-        $middleware->trimStrings(except: [fn (Request $r) => $r->is("runs/*/events","runs/*/connect")]);
-        $middleware->convertEmptyStringsToNull(except: [fn (Request $r) => $r->is("runs/*/events")]);
+        $middleware->prepend(LocalRequest::class);
+        $middleware->trimStrings(except: [fn (Request $r) => $r->is('runs/*/events', 'runs/*/connect')]);
+        $middleware->convertEmptyStringsToNull(except: [fn (Request $r) => $r->is('runs/*/events')]);
         $middleware->web(append: [
             HandleInertiaRequests::class,
             AddLinkHeadersForPreloadedAssets::class,
         ]);
     })
     ->withExceptions(function (Exceptions $exceptions): void {
+        $exceptions->dontFlash(['sdp', 'request_id', 'events', 'hypotheses']);
         $exceptions->shouldRenderJsonWhen(
             fn (Request $request) => $request->is('api/*') || $request->expectsJson(),
         );
